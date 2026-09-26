@@ -245,6 +245,9 @@ MODE_OVERLAY_DURATION_S = max(3.0, min(5.0, float(os.getenv("MODE_OVERLAY_DURATI
 AUDIO_DUCKING_ENABLED = IS_MAC and _env_bool("ASR_DUCK_OUTPUT_AUDIO", True)
 AUDIO_DUCK_OUTPUT_VOLUME = _env_int_clamped("ASR_DUCK_OUTPUT_VOLUME", 0, 0, 100)
 AUDIO_DUCK_FADE_MS = _env_int_clamped("ASR_DUCK_FADE_MS", 180, 0, 2000)
+# Keep capturing briefly after the stop key so the last word still in the input
+# pipeline (Bluetooth mics add a few hundred ms of latency) is not cut off.
+MANUAL_STOP_TAIL_MS = _env_int_clamped("ASR_STOP_TAIL_MS", 400, 0, 2000)
 
 # Context filters (auto mode only)
 DISAPPROVED_APPS = ["Calculator", "System Settings", "Finder"]
@@ -1920,6 +1923,8 @@ class VADAudio:
         self._pending_system_input_device = None
         self._refresh_device_list = False
         self._mode_changed = threading.Event()
+        self._recording_generation = 0
+        self._manual_stopping = False
 
     def notify_mode_changed(self):
         self._mode_changed.set()
@@ -1927,6 +1932,8 @@ class VADAudio:
     def cancel_manual_recording(self):
         if not self.manual_recording:
             return
+        self._recording_generation += 1
+        self._manual_stopping = False
         self.manual_recording = False
         self.manual_buffer = []
         stop_manual_recording_overlay()
@@ -1937,6 +1944,8 @@ class VADAudio:
         show_overlay_text("CANCELLED", "red")
 
     def start_manual_recording(self):
+        self._recording_generation += 1
+        self._manual_stopping = False
         self.manual_buffer = []
         self.manual_recording = True
         duck_output_audio()
@@ -1950,20 +1959,35 @@ class VADAudio:
         start_manual_recording_overlay(device_name)
 
     def stop_manual_recording(self):
-        if not self.manual_recording:
+        if not self.manual_recording or self._manual_stopping:
             return
 
-        self.manual_recording = False
+        self._manual_stopping = True
         stop_manual_recording_overlay()
-        clear_level_meter()
         show_overlay_text(
             "REC STOP",
             "green",
             kind="rec-stop",
             detail=self._current_device_name or "Microphone",
         )
+        log_event("recording_stop", tail_ms=MANUAL_STOP_TAIL_MS)
+
+        generation = self._recording_generation
+        if MANUAL_STOP_TAIL_MS <= 0:
+            self._finish_manual_recording(generation)
+            return
+        timer = threading.Timer(MANUAL_STOP_TAIL_MS / 1000.0, self._finish_manual_recording, args=(generation,))
+        timer.daemon = True
+        timer.start()
+
+    def _finish_manual_recording(self, generation):
+        if generation != self._recording_generation or not self._manual_stopping:
+            return
+
+        self._manual_stopping = False
+        self.manual_recording = False
+        clear_level_meter()
         restore_output_audio()
-        log_event("recording_stop")
 
         if not self.manual_buffer:
             print("Manual recording empty.")

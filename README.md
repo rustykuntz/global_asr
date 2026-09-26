@@ -171,6 +171,7 @@ Common keys:
 - `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with replacement targets as a glossary)
 - `ASR_VOCABULARY=term1,term2` (optional extra glossary terms)
 - `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; local backends split recordings over 30s at pauses and each chunk sees the previous text)
+- `ASR_STOP_TAIL_MS=400` (keep recording this long after the stop key so the last word is not cut off; raise for Bluetooth mics)
 - `ASR_DUCK_OUTPUT_AUDIO=1` (macOS only; lower system output volume during manual recording)
 - `ASR_DUCK_OUTPUT_VOLUME=0` (macOS only; volume percent while recording)
 - `ASR_DUCK_FADE_MS=180` (macOS only; fade duration for lowering/restoring output audio)
