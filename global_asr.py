@@ -203,7 +203,7 @@ FASTER_WHISPER_BEAM_SIZE = _env_int_clamped("FASTER_WHISPER_BEAM_SIZE", 1, 1, 20
 FASTER_WHISPER_BEST_OF = _env_int_clamped("FASTER_WHISPER_BEST_OF", 1, 1, 20)
 FASTER_WHISPER_CONDITION_ON_PREVIOUS_TEXT = _env_bool(
     "FASTER_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
-    False,
+    True,
 )
 FASTER_WHISPER_WITHOUT_TIMESTAMPS = _env_bool(
     "FASTER_WHISPER_WITHOUT_TIMESTAMPS",
@@ -1148,7 +1148,16 @@ def ensure_local_backend():
             )
         return _local_backend_obj
 
-    def local_transcribe(path_audio, lang, initial_prompt=None):
+    def pick_language(model, audio, allowed_languages):
+        try:
+            _, _, language_probs = model.detect_language(audio)
+        except Exception as e:
+            print(f"Language detection failed: {e}")
+            return None
+        allowed = [(code, prob) for code, prob in language_probs if code in allowed_languages]
+        return max(allowed, key=lambda item: item[1])[0] if allowed else None
+
+    def local_transcribe(audio, lang, initial_prompt=None, allowed_languages=None):
         model = local_load_model()
         kwargs = {
             "task": "transcribe",
@@ -1161,10 +1170,17 @@ def ensure_local_backend():
         }
         if lang and lang != "auto":
             kwargs["language"] = lang
+        elif allowed_languages:
+            language = pick_language(model, audio, allowed_languages)
+            if language:
+                kwargs["language"] = language
         if initial_prompt:
             kwargs["initial_prompt"] = initial_prompt
+        clips = quiet_split_clip_timestamps(audio)
+        if clips:
+            kwargs["clip_timestamps"] = clips
 
-        segments_iter, info = model.transcribe(path_audio, **kwargs)
+        segments_iter, info = model.transcribe(audio, **kwargs)
         segments = list(segments_iter)
         text = "".join(getattr(seg, "text", "") for seg in segments).strip()
 
@@ -1203,6 +1219,27 @@ def ensure_local_backend():
     return True
 
 
+def quiet_split_clip_timestamps(audio, max_s=30.0, min_s=20.0, min_tail_s=2.0):
+    # faster-whisper cuts audio into fixed 30s windows when timestamps are disabled;
+    # split long audio at the quietest point late in each window instead.
+    frame = SAMPLE_RATE // 100
+    n_frames = len(audio) // frame
+    max_frames, min_frames, min_tail = int(max_s * 100), int(min_s * 100), int(min_tail_s * 100)
+    if n_frames <= max_frames:
+        return None
+    frames = np.asarray(audio[: n_frames * frame], dtype=np.float64).reshape(n_frames, frame)
+    loudness = np.convolve(np.sqrt(np.mean(frames ** 2, axis=1)), np.ones(20) / 20, mode="same")
+    clips, start = [], 0
+    while n_frames - start > max_frames:
+        lo = start + min_frames
+        hi = min(start + max_frames, n_frames - min_tail)
+        end = lo + int(np.argmin(loudness[lo:hi])) if hi > lo else start + max_frames
+        clips.extend([start / 100, end / 100])
+        start = end
+    clips.extend([start / 100, len(audio) / SAMPLE_RATE])
+    return clips
+
+
 def ensure_openai_backend():
     global _openai_client
     if _openai_client is not None:
@@ -1230,12 +1267,12 @@ def transcribe_audio_local(audio_data):
     _local_load_model()
     initial_prompt = vocabulary_prompt()
     if _local_backend_kind == "faster_whisper":
-        tmp_path = write_temp_wav(audio_data)
-        try:
-            result = _local_transcribe(path_audio=tmp_path, lang=SELECTED_LANGUAGE, initial_prompt=initial_prompt)
-        finally:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
+        result = _local_transcribe(
+            audio=np.ascontiguousarray(audio_data, dtype=np.float32).reshape(-1),
+            lang=SELECTED_LANGUAGE,
+            initial_prompt=initial_prompt,
+            allowed_languages=ASR_LANGUAGES,
+        )
     else:
         result = _local_transcribe(
             path_audio=audio_data,

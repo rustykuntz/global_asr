@@ -164,13 +164,13 @@ Common keys:
 - `FASTER_WHISPER_COMPUTE_TYPE=float16` (Linux NVIDIA default; CPU/Windows default is `int8`)
 - `FASTER_WHISPER_BEAM_SIZE=1`
 - `FASTER_WHISPER_BEST_OF=1`
-- `FASTER_WHISPER_CONDITION_ON_PREVIOUS_TEXT=0`
+- `FASTER_WHISPER_CONDITION_ON_PREVIOUS_TEXT=1`
 - `FASTER_WHISPER_WITHOUT_TIMESTAMPS=1`
 - `ASR_REPLACEMENTS_FILE=transcription_replacements.txt` (optional)
-- `ASR_LANGUAGES=en,he` (optional; limits `--lang auto` detection to these languages, macOS local backend)
+- `ASR_LANGUAGES=en,he` (optional; limits `--lang auto` detection to these languages, local backends)
 - `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with replacement targets as a glossary)
 - `ASR_VOCABULARY=term1,term2` (optional extra glossary terms)
-- `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; recordings over 30s are split at pauses and each chunk sees the previous text)
+- `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; local backends split recordings over 30s at pauses and each chunk sees the previous text)
 - `ASR_DUCK_OUTPUT_AUDIO=1` (macOS only; lower system output volume during manual recording)
 - `ASR_DUCK_OUTPUT_VOLUME=0` (macOS only; volume percent while recording)
 - `ASR_DUCK_FADE_MS=180` (macOS only; fade duration for lowering/restoring output audio)
