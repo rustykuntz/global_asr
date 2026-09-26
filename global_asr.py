@@ -210,6 +210,20 @@ FASTER_WHISPER_WITHOUT_TIMESTAMPS = _env_bool(
     True,
 )
 WHISPER_TURBO_WITHOUT_TIMESTAMPS = _env_bool("WHISPER_TURBO_WITHOUT_TIMESTAMPS", True)
+WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT = _env_bool("WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT", True)
+# Restricts auto language detection, e.g. "en,he"; empty allows every Whisper language.
+ASR_LANGUAGES = [
+    code.strip().lower()
+    for code in (os.getenv("ASR_LANGUAGES", "") or "").split(",")
+    if code.strip()
+]
+# Biases local Whisper toward the replacement targets and ASR_VOCABULARY terms.
+ASR_VOCABULARY_PROMPT = _env_bool("ASR_VOCABULARY_PROMPT", True)
+ASR_VOCABULARY = [
+    term.strip()
+    for term in (os.getenv("ASR_VOCABULARY", "") or "").split(",")
+    if term.strip()
+]
 VAD_POSITIVE_THRESHOLD = float(os.getenv("VAD_POSITIVE_THRESHOLD", 0.3))
 VAD_NEGATIVE_THRESHOLD = float(os.getenv("VAD_NEGATIVE_THRESHOLD", 0.25))
 MIN_SPEECH_DURATION_MS = int(os.getenv("VAD_MIN_SPEECH_DURATION_MS", 400))
@@ -577,7 +591,7 @@ def log_drop(reason, **data):
     _write_jsonl(_drop_log_file, entry)
 
 
-def show_overlay_text(text, color="green", duration=None, kind=None):
+def show_overlay_text(text, color="green", duration=None, kind=None, detail=None):
     if not (IS_MAC or IS_WINDOWS or IS_LINUX) or not os.path.exists(OVERLAY_PY):
         return None
     try:
@@ -595,6 +609,8 @@ def show_overlay_text(text, color="green", duration=None, kind=None):
             cmd.extend(["--duration", str(duration)])
         if kind:
             cmd.extend(["--kind", kind])
+        if detail:
+            cmd.extend(["--detail", str(detail)])
         return subprocess.Popen(cmd)
     except Exception:
         return None
@@ -635,11 +651,17 @@ def cleanup_stale_recording_overlays():
         pass
 
 
-def start_manual_recording_overlay():
+def start_manual_recording_overlay(device_name=None):
     global manual_recording_overlay_proc
     stop_manual_recording_overlay()
     # Duration <= 0 means "no auto-timeout"; this stays visible until explicitly stopped.
-    manual_recording_overlay_proc = show_overlay_text("REC ●", "red", duration=0, kind="rec")
+    manual_recording_overlay_proc = show_overlay_text(
+        "REC",
+        "red",
+        duration=0,
+        kind="rec",
+        detail=device_name or "Microphone",
+    )
 
 
 def stop_manual_recording_overlay():
@@ -1126,7 +1148,7 @@ def ensure_local_backend():
             )
         return _local_backend_obj
 
-    def local_transcribe(path_audio, lang):
+    def local_transcribe(path_audio, lang, initial_prompt=None):
         model = local_load_model()
         kwargs = {
             "task": "transcribe",
@@ -1139,6 +1161,8 @@ def ensure_local_backend():
         }
         if lang and lang != "auto":
             kwargs["language"] = lang
+        if initial_prompt:
+            kwargs["initial_prompt"] = initial_prompt
 
         segments_iter, info = model.transcribe(path_audio, **kwargs)
         segments = list(segments_iter)
@@ -1204,10 +1228,11 @@ def transcribe_audio_local(audio_data):
         return None
 
     _local_load_model()
+    initial_prompt = vocabulary_prompt()
     if _local_backend_kind == "faster_whisper":
         tmp_path = write_temp_wav(audio_data)
         try:
-            result = _local_transcribe(path_audio=tmp_path, lang=SELECTED_LANGUAGE)
+            result = _local_transcribe(path_audio=tmp_path, lang=SELECTED_LANGUAGE, initial_prompt=initial_prompt)
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -1216,6 +1241,9 @@ def transcribe_audio_local(audio_data):
             path_audio=audio_data,
             lang=SELECTED_LANGUAGE,
             without_timestamps=WHISPER_TURBO_WITHOUT_TIMESTAMPS,
+            initial_prompt=initial_prompt,
+            allowed_languages=ASR_LANGUAGES,
+            condition_on_previous_text=WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT,
         )
 
     text = str(result.get("text", "")).strip()
@@ -1551,6 +1579,22 @@ def _load_transcription_replacements():
     _transcription_replacements_mtime = mtime
 
 
+def vocabulary_prompt():
+    if not ASR_VOCABULARY_PROMPT:
+        return None
+    _load_transcription_replacements()
+    terms = []
+    seen = set()
+    for term in [*ASR_VOCABULARY, *(target for _, target, _, _ in _transcription_replacements)]:
+        key = term.lower()
+        if term and key not in seen:
+            seen.add(key)
+            terms.append(term)
+    if not terms:
+        return None
+    return f"Glossary: {', '.join(terms)}."
+
+
 def apply_transcription_replacements(text):
     if not text:
         return text
@@ -1804,6 +1848,7 @@ def process_audio(audio_data, start_context=None, end_context=None, source_mode=
                 backend=STT_BACKEND,
                 text=action_payload,
                 duration=round(duration, 2),
+                language=result.get("language"),
                 avg_logprob=avg_logprob,
                 no_speech_prob=no_speech_prob,
                 compression_ratio=compression,
@@ -1833,6 +1878,7 @@ class VADAudio:
         self.manual_recording = False
         self.manual_buffer = []
         self._current_device = None
+        self._current_device_name = None
         self._current_system_input_device = None
         self._pending_system_input_device = None
         self._refresh_device_list = False
@@ -1858,8 +1904,13 @@ class VADAudio:
         self.manual_recording = True
         duck_output_audio()
         print("Manual recording started.")
-        log_event("recording_start")
-        start_manual_recording_overlay()
+        device_name = self._current_device_name
+        if not device_name:
+            _, dev_info = get_best_input_device()
+            if dev_info is not None:
+                device_name = str(dev_info["name"])
+        log_event("recording_start", device=device_name)
+        start_manual_recording_overlay(device_name)
 
     def stop_manual_recording(self):
         if not self.manual_recording:
@@ -1868,7 +1919,12 @@ class VADAudio:
         self.manual_recording = False
         stop_manual_recording_overlay()
         clear_level_meter()
-        show_overlay_text("REC STOP", "green")
+        show_overlay_text(
+            "REC STOP",
+            "green",
+            kind="rec-stop",
+            detail=self._current_device_name or "Microphone",
+        )
         restore_output_audio()
         log_event("recording_stop")
 
@@ -1899,6 +1955,7 @@ class VADAudio:
         while True:
             if MODE == "off":
                 self._current_device = None
+                self._current_device_name = None
                 self._current_system_input_device = None
                 self._mode_changed.wait()
                 self._mode_changed.clear()
@@ -1915,6 +1972,7 @@ class VADAudio:
                 continue
 
             self._current_device = input_device
+            self._current_device_name = str(dev_info["name"])
             self._current_system_input_device = _macos_default_input_device() if IS_MAC else None
             self._pending_system_input_device = None
             print(f"Input device: {dev_info['name']}")
@@ -1931,6 +1989,7 @@ class VADAudio:
                     print("Listening...")
                     self.process_stream()
             except sd.PortAudioError as e:
+                self._current_device_name = None
                 print(f"Audio device error: {e}")
                 log_event("device_error", error=str(e))
                 time.sleep(1)

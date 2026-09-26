@@ -57,3 +57,35 @@ CapApp => caphub | mode=all
 CarPub => caphub | mode=all
 kaphab => caphub | mode=all
 CapUp => caphub | mode=all
+Capham => caphub | mode=all
+
+epiphy => Apify | mode=all
+
+Confi UI => ComfyUI | mode=all
+ConfiUI => ComfyUI | mode=all
+Confi => ComfyUI | mode=all
+
+V-RUN => VRAM | mode=all
+v run => VRAM | mode=all
+vrun => VRAM | mode=all
+
+OnePod => Runpod | mode=all
+
+Clia => Krea | mode=all
+CREA => Krea | mode=all
+KRIA => Krea | mode=all
+CREA => Krea | mode=all 
+CREA2 => Krea | mode=all
+KRIYA => Krea | mode=all
+CRIA => Krea | mode=all
+
+VGXPARC => DGX spark | mode=all
+
+cheat shot => chitchat | mode=all
+chicha => chitchat | mode=all
+
+QAN => Qwen | mode=all
+quen => Qwen | mode=all
+QAM => Qwen | mode=all
+
+Parathab => paratab | mode=all

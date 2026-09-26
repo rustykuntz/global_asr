@@ -167,6 +167,10 @@ Common keys:
 - `FASTER_WHISPER_CONDITION_ON_PREVIOUS_TEXT=0`
 - `FASTER_WHISPER_WITHOUT_TIMESTAMPS=1`
 - `ASR_REPLACEMENTS_FILE=transcription_replacements.txt` (optional)
+- `ASR_LANGUAGES=en,he` (optional; limits `--lang auto` detection to these languages, macOS local backend)
+- `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with replacement targets as a glossary)
+- `ASR_VOCABULARY=term1,term2` (optional extra glossary terms)
+- `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; recordings over 30s are split at pauses and each chunk sees the previous text)
 - `ASR_DUCK_OUTPUT_AUDIO=1` (macOS only; lower system output volume during manual recording)
 - `ASR_DUCK_OUTPUT_VOLUME=0` (macOS only; volume percent while recording)
 - `ASR_DUCK_FADE_MS=180` (macOS only; fade duration for lowering/restoring output audio)
@@ -178,6 +182,7 @@ Common keys:
 - Default file: `transcription_replacements.txt` in the project root.
 - The repo ships a starter `transcription_replacements.txt` with a few examples.
 - Optional override: set `ASR_REPLACEMENTS_FILE` in `.env`.
+- Local backends also use every replacement target as a glossary prompt, so Whisper is more likely to spell those terms correctly in the first place.
 
 Format:
 - one rule per line

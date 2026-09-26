@@ -61,6 +61,7 @@ def _parse_payload():
     is_success = "--success" in sys.argv
     custom_text = _arg_value("--text", None)
     custom_color = _arg_value("--color", "green")
+    detail_text = _arg_value("--detail", None)
 
     if custom_text:
         label_text = custom_text
@@ -74,7 +75,16 @@ def _parse_payload():
     else:
         color = "green"
 
-    return is_success, label_text, color
+    return is_success, label_text, color, _compact_text(detail_text)
+
+
+def _compact_text(value, max_chars=20):
+    if not value:
+        return None
+    text = " ".join(value.split())
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 3].rstrip() + "..."
 
 
 def _positive_float(raw):
@@ -165,7 +175,7 @@ def _run_macos_overlay():
     import AppKit
     import objc
 
-    is_success, label_text, color = _parse_payload()
+    is_success, label_text, color, detail_text = _parse_payload()
     parent_pid = _parse_parent_pid()
 
     class OverlayController(AppKit.NSObject):
@@ -175,6 +185,7 @@ def _run_macos_overlay():
             self.label_text = label_text
             self.color = color
             self.is_success = is_success
+            self.detail_text = detail_text
             self.parent_pid = parent_pid
             return self
 
@@ -182,7 +193,7 @@ def _run_macos_overlay():
             screen = AppKit.NSScreen.mainScreen()
             screen_rect = screen.visibleFrame()
 
-            w, h = 170, 52
+            w, h = (220, 64) if self.detail_text else (170, 52)
             x = screen_rect.origin.x + screen_rect.size.width - w - 20
             y = screen_rect.origin.y + screen_rect.size.height - h - 20
             rect = AppKit.NSMakeRect(x, y, w, h)
@@ -201,6 +212,7 @@ def _run_macos_overlay():
             view.label_text = self.label_text
             view.color = self.color
             view.is_success = self.is_success
+            view.detail_text = self.detail_text
             self.window.setContentView_(view)
 
             self.window.makeKeyAndOrderFront_(None)
@@ -237,8 +249,41 @@ def _run_macos_overlay():
             }
             text = AppKit.NSString.stringWithString_(self.label_text)
             text_size = text.sizeWithAttributes_(attrs)
-            text_rect = AppKit.NSMakeRect(14, (rect.size.height - text_size.height) / 2, text_size.width, text_size.height)
+            text_y = 36 if self.detail_text else (rect.size.height - text_size.height) / 2
+            text_rect = AppKit.NSMakeRect(14, text_y, text_size.width, text_size.height)
             text.drawInRect_withAttributes_(text_rect, attrs)
+
+            if self.detail_text:
+                detail_color = AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.78, 1.0)
+                detail_font = AppKit.NSFont.systemFontOfSize_(11)
+                detail_attrs = {
+                    AppKit.NSForegroundColorAttributeName: detail_color,
+                    AppKit.NSFontAttributeName: detail_font,
+                }
+                detail = AppKit.NSString.stringWithString_(self.detail_text)
+                detail_size = detail.sizeWithAttributes_(detail_attrs)
+                detail_rect = AppKit.NSMakeRect(34, 10, detail_size.width, detail_size.height)
+                detail.drawInRect_withAttributes_(detail_rect, detail_attrs)
+
+                mic_color = AppKit.NSColor.colorWithCalibratedWhite_alpha_(0.72, 1.0)
+                mic_color.set()
+                mic_body = AppKit.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                    AppKit.NSMakeRect(18, 13, 7, 11), 3.5, 3.5
+                )
+                mic_body.fill()
+                mic_stem = AppKit.NSBezierPath.bezierPath()
+                mic_stem.setLineWidth_(1.5)
+                mic_stem.moveToPoint_(AppKit.NSMakePoint(15.5, 18))
+                mic_stem.curveToPoint_controlPoint1_controlPoint2_(
+                    AppKit.NSMakePoint(28, 18),
+                    AppKit.NSMakePoint(15.5, 10),
+                    AppKit.NSMakePoint(28, 10),
+                )
+                mic_stem.moveToPoint_(AppKit.NSMakePoint(21.75, 10))
+                mic_stem.lineToPoint_(AppKit.NSMakePoint(21.75, 7))
+                mic_stem.moveToPoint_(AppKit.NSMakePoint(18.5, 7))
+                mic_stem.lineToPoint_(AppKit.NSMakePoint(25, 7))
+                mic_stem.stroke()
 
             symbol_color = AppKit.NSColor.redColor() if self.color == "red" else AppKit.NSColor.greenColor()
             if self.is_success:
@@ -265,7 +310,7 @@ def _run_macos_overlay():
 def _run_windows_overlay():
     import tkinter as tk
 
-    is_success, label_text, color = _parse_payload()
+    is_success, label_text, color, detail_text = _parse_payload()
     duration_s = _parse_duration(1.5 if is_success else 2.5)
     parent_pid = _parse_parent_pid()
 
@@ -273,7 +318,7 @@ def _run_windows_overlay():
     root.overrideredirect(True)
     root.attributes("-topmost", True)
 
-    width, height = 220, 58
+    width, height = (220, 64) if detail_text else (220, 58)
     screen_w = root.winfo_screenwidth()
     screen_h = root.winfo_screenheight()
     x = max(0, screen_w - width - 24)
@@ -287,11 +332,30 @@ def _run_windows_overlay():
     frame = tk.Frame(root, bg=bg, bd=0)
     frame.pack(fill="both", expand=True)
 
+    label_y = 6 if detail_text else 16
     label = tk.Label(frame, text=label_text, bg=bg, fg=fg, font=("Segoe UI", 12, "bold"), anchor="w")
-    label.place(x=14, y=16)
+    label.place(x=14, y=label_y)
+
+    if detail_text:
+        device = tk.Label(
+            frame,
+            text=detail_text,
+            bg=bg,
+            fg="#c7c7c7",
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        device.place(x=36, y=34)
+
+        mic = tk.Canvas(frame, width=16, height=18, bg=bg, highlightthickness=0, bd=0)
+        mic.place(x=14, y=34)
+        mic.create_oval(5, 1, 11, 9, fill="#b8b8b8", outline="#b8b8b8")
+        mic.create_arc(2, 4, 14, 14, start=180, extent=180, style="arc", outline="#b8b8b8", width=2)
+        mic.create_line(8, 13, 8, 16, fill="#b8b8b8", width=2)
+        mic.create_line(5, 16, 11, 16, fill="#b8b8b8", width=2)
 
     canvas = tk.Canvas(frame, width=14, height=14, bg=bg, highlightthickness=0, bd=0)
-    canvas.place(x=width - 28, y=22)
+    canvas.place(x=width - 28, y=13 if detail_text else 22)
     if is_success:
         canvas.create_line(1, 8, 5, 12, 13, 2, fill=dot, width=2)
     else:
@@ -316,7 +380,7 @@ def _run_linux_overlay():
     import ctypes
     import time
 
-    is_success, label_text, color = _parse_payload()
+    is_success, label_text, color, _detail_text = _parse_payload()
     duration_s = _parse_duration(1.5 if is_success else 2.5)
     parent_pid = _parse_parent_pid()
 

@@ -51,9 +51,16 @@ LANGUAGES_KEYS = [
 EOT_TOKEN = 50257
 SOT_TOKEN = 50258
 TRANSCRIBE_TOKEN = 50360
+STARTOFPREV_TOKEN = 50362
 NO_SPEECH_TOKEN = 50363
 NO_TIMESTAMPS_TOKEN = 50364
 TIMESTAMP_BEGIN_TOKEN = 50365
+N_FRAMES = 3000
+MAX_PROMPT_TOKENS = 223
+MIN_CHUNK_FRAMES = 2000
+MIN_TAIL_FRAMES = 200
+SPLIT_SMOOTH_FRAMES = 20
+MAX_COMPRESSION_RATIO = 2.4
 
 
 def compression_ratio(text):
@@ -243,7 +250,20 @@ class Transcriber(nn.Module):
         self.tokenizer = Tokenizer()
         self.len_sot = 0
 
-    def __call__(self, path_audio, lang="auto", any_lang=None, quick=False, without_timestamps=True):
+    def __call__(
+        self,
+        path_audio,
+        lang="auto",
+        any_lang=None,
+        quick=False,
+        without_timestamps=True,
+        initial_prompt=None,
+        allowed_languages=None,
+        condition_on_previous_text=True,
+    ):
+        if isinstance(path_audio, str):
+            path_audio = load_audio(path_audio)
+        n_content_frames = max(1, math.ceil(len(path_audio) / 160))
         raw = log_mel_spectrogram(path_audio).astype(mx.float16)
         
         # Backward compatibility for any_lang boolean
@@ -255,7 +275,7 @@ class Transcriber(nn.Module):
 
         detected_lang = None
         if lang == "auto" or lang is None:
-            lang = self.detect_language(raw)
+            lang = self.detect_language(raw, allowed_languages)
             detected_lang = lang
 
         if lang not in LANGUAGES_KEYS:
@@ -271,7 +291,14 @@ class Transcriber(nn.Module):
         if quick:
             txt, avg_logprob, no_speech_prob = self.parallel(raw, sot, without_timestamps=without_timestamps)
         else:
-            txt, avg_logprob, no_speech_prob = self.recurrent(raw, sot, without_timestamps=without_timestamps)
+            txt, avg_logprob, no_speech_prob = self.recurrent(
+                raw,
+                sot,
+                n_content_frames,
+                without_timestamps=without_timestamps,
+                initial_prompt=initial_prompt,
+                condition_on_previous_text=condition_on_previous_text,
+            )
 
         return {
             "text": txt,
@@ -281,7 +308,7 @@ class Transcriber(nn.Module):
             "compression_ratio": compression_ratio(txt),
         }
 
-    def detect_language(self, raw):
+    def detect_language(self, raw, allowed_languages=None):
         # Take first 30s (3000 frames) or less
         length = min(len(raw), 3000)
         segment = raw[:length][None] # (1, T, 128)
@@ -299,41 +326,83 @@ class Transcriber(nn.Module):
         # Languages are 50259 to 50358 (100 tokens)
         # Slice to get only language tokens
         lang_logits = last_logits[50259:50359]
+        allowed = [code for code in (allowed_languages or []) if code in LANGUAGES_KEYS]
+        if allowed:
+            allowed_mask = mx.array([code in allowed for code in LANGUAGES_KEYS])
+            lang_logits = mx.where(allowed_mask, lang_logits, -float("inf"))
         best_lang_idx = mx.argmax(lang_logits).item()
         
         return LANGUAGES_KEYS[best_lang_idx]
 
-    def recurrent(self, raw, sot, without_timestamps=True):
-        new_tok, i = mx.zeros((1,0), dtype=mx.int32), 0
+    def _chunk_bounds(self, raw, n_content_frames):
+        # Split long audio at the quietest point late in each 30s window instead of
+        # cutting mid-word at exactly 30s.
+        n_content_frames = min(n_content_frames, raw.shape[0])
+        if n_content_frames <= N_FRAMES:
+            return [(0, n_content_frames)]
+        loudness = np.array(raw[:n_content_frames].astype(mx.float32).mean(axis=1))
+        kernel = np.ones(SPLIT_SMOOTH_FRAMES) / SPLIT_SMOOTH_FRAMES
+        loudness = np.convolve(loudness, kernel, mode="same")
+        bounds, start = [], 0
+        while n_content_frames - start > N_FRAMES:
+            lo = start + MIN_CHUNK_FRAMES
+            hi = min(start + N_FRAMES, n_content_frames - MIN_TAIL_FRAMES)
+            end = lo + int(np.argmin(loudness[lo:hi])) if hi > lo else start + N_FRAMES
+            bounds.append((start, end))
+            start = end
+        bounds.append((start, n_content_frames))
+        return bounds
+
+    def _prompted_sot(self, sot, prompt_tokens):
+        if not prompt_tokens:
+            return sot
+        prompt = mx.array([[STARTOFPREV_TOKEN, *prompt_tokens[-MAX_PROMPT_TOKENS:]]], dtype=sot.dtype)
+        return mx.concatenate([prompt, sot], axis=-1)
+
+    def _decode_chunk(self, mel, sot, prompt_tokens, without_timestamps):
+        txt = self._prompted_sot(sot, prompt_tokens)
+        self.len_sot = txt.shape[-1]
+        piece, logprob, no_speech_prob = self.step(mel, txt, without_timestamps=without_timestamps)
+        tokens = [t for t in piece.astype(mx.int32).tolist()[0] if t < EOT_TOKEN]
+        return tokens, logprob, no_speech_prob, piece.shape[1]
+
+    def recurrent(
+        self,
+        raw,
+        sot,
+        n_content_frames,
+        without_timestamps=True,
+        initial_prompt=None,
+        condition_on_previous_text=True,
+    ):
+        initial_tokens = self.tokenizer.encode(" " + initial_prompt.strip())[0] if initial_prompt and initial_prompt.strip() else []
+        pad_frame = raw[-1:]
+        all_tokens = []
         total_logprob = 0.0
         total_tokens = 0
         max_no_speech_prob = 0.0
-        
-        while i+3000 < len(raw):
-            piece, logprob, no_speech_prob = self.step(
-                raw[i:i+3000][None],
-                sot,
-                without_timestamps=without_timestamps,
-            )
-            
-            # Accumulate logprobs (simplified for single segment)
+
+        for start, end in self._chunk_bounds(raw, n_content_frames):
+            mel = raw[start:end]
+            if mel.shape[0] < N_FRAMES:
+                mel = mx.concatenate([mel, mx.repeat(pad_frame, N_FRAMES - mel.shape[0], axis=0)], axis=0)
+            mel = mel[None]
+
+            prompt_tokens = initial_tokens + (all_tokens if condition_on_previous_text else [])
+            tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk(mel, sot, prompt_tokens, without_timestamps)
+            if all_tokens and condition_on_previous_text and compression_ratio(self.tokenizer.decode(tokens)[0]) > MAX_COMPRESSION_RATIO:
+                # Previous-text conditioning can lock greedy decoding into a loop; retry without it.
+                tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk(mel, sot, initial_tokens, without_timestamps)
+
+            all_tokens.extend(tokens)
+            # Kept on the historical scale that ASR_*_THRESHOLD values were tuned against.
             total_logprob += logprob
-            total_tokens += piece.shape[1]
+            total_tokens += n_decoded
             max_no_speech_prob = max(max_no_speech_prob, no_speech_prob or 0.0)
 
-            if without_timestamps:
-                new_tok = mx.concatenate([new_tok, piece], axis=-1)
-                i += 3000
-                continue
-            
-            arg_hop = mx.argmax(piece).item()
-            hop = (piece[:,arg_hop].astype(mx.int32).item()-TIMESTAMP_BEGIN_TOKEN)*2
-            new_tok = mx.concatenate([new_tok, piece[:,:arg_hop]], axis=-1)
-            i += hop if hop > 0 else 3000
-            
-        new_tok = [i for i in new_tok.astype(mx.int32).tolist()[0] if i < EOT_TOKEN]
         avg_logprob = total_logprob / max(1, total_tokens)
-        return self.tokenizer.decode(new_tok)[0], avg_logprob, max_no_speech_prob
+        text = self.tokenizer.decode(all_tokens)[0] if all_tokens else ""
+        return text.strip(), avg_logprob, max_no_speech_prob
 
     def parallel(self, raw, sot, without_timestamps=True):
         raw = raw[:(raw.shape[0]//3000)*3000].reshape(-1, 3000, 128)
@@ -416,7 +485,16 @@ def load_model():
     MODEL_CACHE = model
     return model
 
-def transcribe(path_audio=None, lang="auto", any_lang=None, quick=False, without_timestamps=True):
+def transcribe(
+    path_audio=None,
+    lang="auto",
+    any_lang=None,
+    quick=False,
+    without_timestamps=True,
+    initial_prompt=None,
+    allowed_languages=None,
+    condition_on_previous_text=True,
+):
     if path_audio is None:
         return benchmark()
     model = load_model()
@@ -426,6 +504,9 @@ def transcribe(path_audio=None, lang="auto", any_lang=None, quick=False, without
         any_lang=any_lang,
         quick=quick,
         without_timestamps=without_timestamps,
+        initial_prompt=initial_prompt,
+        allowed_languages=allowed_languages,
+        condition_on_previous_text=condition_on_previous_text,
     )
 
 def benchmark():
