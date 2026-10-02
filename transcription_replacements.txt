@@ -1,12 +1,38 @@
-# Transcription replacements
+# Transcription replacements and vocabulary
 # Format: wrong term => correct term
 # Modes:
 # - default is mode=exact (case-sensitive source match)
 # - use | mode=all for case-insensitive source match
 # Replacement target is always inserted exactly as written.
 #
+# Vocabulary: a line with just a term (no =>) is a hint only, no replacement.
+# Local Whisper is prompted with every vocabulary term and replacement target, so rare
+# names are spelled right in the first place. Write versions the way you want them typed
+# (e.g. "Gemma 4 26B"). Keep the total modest: Whisper reads only ~220 tokens of hints.
+#
 # Examples below show common transcription cleanup patterns.
 # Edit this file directly; changes are picked up automatically (no restart needed).
+
+# Vocabulary (hints only)
+Qwen 3.6 27B
+Qwen Image Edit
+Gemma 4 26B
+GLM 5.3 Flash
+DeepSeek
+Cerebras
+Anthropic
+OpenAI
+Nvidia
+RTX 5090
+RTX Pro 6000
+RTX 5000
+Blackwell
+H100
+B200
+NVFP4
+FP8
+int8
+Vast.ai
 
 # Product / project names (case-insensitive source matching)
 Global ASA => global_asr | mode=all
@@ -89,3 +115,5 @@ quen => Qwen | mode=all
 QAM => Qwen | mode=all
 
 Parathab => paratab | mode=all
+Kree => Krea | mode=all
+Cree => Krea | mode=all

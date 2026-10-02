@@ -217,13 +217,8 @@ ASR_LANGUAGES = [
     for code in (os.getenv("ASR_LANGUAGES", "") or "").split(",")
     if code.strip()
 ]
-# Biases local Whisper toward the replacement targets and ASR_VOCABULARY terms.
+# Biases local Whisper toward the vocabulary terms and replacement targets in the replacements file.
 ASR_VOCABULARY_PROMPT = _env_bool("ASR_VOCABULARY_PROMPT", True)
-ASR_VOCABULARY = [
-    term.strip()
-    for term in (os.getenv("ASR_VOCABULARY", "") or "").split(",")
-    if term.strip()
-]
 VAD_POSITIVE_THRESHOLD = float(os.getenv("VAD_POSITIVE_THRESHOLD", 0.3))
 VAD_NEGATIVE_THRESHOLD = float(os.getenv("VAD_NEGATIVE_THRESHOLD", 0.25))
 MIN_SPEECH_DURATION_MS = int(os.getenv("VAD_MIN_SPEECH_DURATION_MS", 400))
@@ -540,6 +535,7 @@ _win_uia = None
 _win_uia_import_error_logged = False
 _transcription_replacements = []
 _transcription_replacements_mtime = None
+_transcription_vocabulary = []
 
 # JSON logs
 _log_file = None
@@ -1531,9 +1527,10 @@ def clean_text(text):
 
 
 def _load_transcription_replacements():
-    global _transcription_replacements, _transcription_replacements_mtime
+    global _transcription_replacements, _transcription_replacements_mtime, _transcription_vocabulary
     if not os.path.exists(TRANSCRIPTION_REPLACEMENTS_FILE):
         _transcription_replacements = []
+        _transcription_vocabulary = []
         _transcription_replacements_mtime = None
         return
 
@@ -1541,6 +1538,7 @@ def _load_transcription_replacements():
         mtime = os.path.getmtime(TRANSCRIPTION_REPLACEMENTS_FILE)
     except OSError:
         _transcription_replacements = []
+        _transcription_vocabulary = []
         _transcription_replacements_mtime = None
         return
 
@@ -1548,6 +1546,7 @@ def _load_transcription_replacements():
         return
 
     rules = []
+    vocabulary = []
     try:
         def normalize_rule_value(value):
             value = value.strip()
@@ -1592,7 +1591,10 @@ def _load_transcription_replacements():
                 if not line or line.startswith("#"):
                     continue
                 if "=>" not in line:
-                    print(f"Invalid replacement line {line_num}: {line}")
+                    # A bare term is a vocabulary hint only: no replacement.
+                    term = normalize_rule_value(line)
+                    if term:
+                        vocabulary.append(term)
                     continue
                 source_raw, right_side = line.split("=>", 1)
                 right_parts = right_side.split("|")
@@ -1608,14 +1610,18 @@ def _load_transcription_replacements():
                 flags = re.IGNORECASE if mode == "all" else 0
                 pattern = re.compile(rf"(?<!\w){source_pattern}(?!\w)", flags)
                 rules.append((source, target, pattern, mode))
+                if target:
+                    vocabulary.append(target)
     except Exception as e:
         print(f"Failed to load transcription replacements: {e}")
         _transcription_replacements = []
+        _transcription_vocabulary = []
         _transcription_replacements_mtime = None
         return
 
     rules.sort(key=lambda item: (-len(item[0]), 0 if item[3] == "exact" else 1))
     _transcription_replacements = rules
+    _transcription_vocabulary = vocabulary
     _transcription_replacements_mtime = mtime
 
 
@@ -1625,7 +1631,7 @@ def vocabulary_prompt():
     _load_transcription_replacements()
     terms = []
     seen = set()
-    for term in [*ASR_VOCABULARY, *(target for _, target, _, _ in _transcription_replacements)]:
+    for term in _transcription_vocabulary:
         key = term.lower()
         if term and key not in seen:
             seen.add(key)

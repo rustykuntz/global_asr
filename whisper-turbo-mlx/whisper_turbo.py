@@ -388,7 +388,10 @@ class Transcriber(nn.Module):
                 mel = mx.concatenate([mel, mx.repeat(pad_frame, N_FRAMES - mel.shape[0], axis=0)], axis=0)
             mel = mel[None]
 
-            prompt_tokens = initial_tokens + (all_tokens if condition_on_previous_text else [])
+            # Truncate previous text, never the glossary, when the prompt is too long.
+            previous_budget = MAX_PROMPT_TOKENS - len(initial_tokens)
+            previous_tokens = all_tokens[-previous_budget:] if condition_on_previous_text and previous_budget > 0 else []
+            prompt_tokens = initial_tokens + previous_tokens
             tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk(mel, sot, prompt_tokens, without_timestamps)
             if all_tokens and condition_on_previous_text and compression_ratio(self.tokenizer.decode(tokens)[0]) > MAX_COMPRESSION_RATIO:
                 # Previous-text conditioning can lock greedy decoding into a loop; retry without it.
@@ -469,12 +472,15 @@ class Transcriber(nn.Module):
 
 MODEL_CACHE = None
 
-def load_model():
+DEFAULT_MODEL_REPO = 'openai/whisper-large-v3-turbo'
+
+def load_model(repo_id=None):
     global MODEL_CACHE
     if MODEL_CACHE is not None:
         return MODEL_CACHE
 
-    path_hf = snapshot_download(repo_id='openai/whisper-large-v3-turbo', allow_patterns=["config.json", "model.safetensors"])
+    repo_id = repo_id or os.getenv('WHISPER_MLX_MODEL') or DEFAULT_MODEL_REPO
+    path_hf = snapshot_download(repo_id=repo_id, allow_patterns=["config.json", "model.safetensors"])
     with open(f'{path_hf}/config.json', 'r') as fp:
         cfg = json.load(fp)
     weights = [(k.replace("embed_positions.weight", "positional_embedding"), v.swapaxes(1, 2) if ('conv' in k and v.ndim==3) else v) for k, v in mx.load(f'{path_hf}/model.safetensors').items()]

@@ -168,8 +168,8 @@ Common keys:
 - `FASTER_WHISPER_WITHOUT_TIMESTAMPS=1`
 - `ASR_REPLACEMENTS_FILE=transcription_replacements.txt` (optional)
 - `ASR_LANGUAGES=en,he` (optional; limits `--lang auto` detection to these languages, local backends)
-- `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with replacement targets as a glossary)
-- `ASR_VOCABULARY=term1,term2` (optional extra glossary terms)
+- `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with the vocabulary terms and replacement targets from the replacements file)
+- `WHISPER_MLX_MODEL=openai/whisper-large-v3-turbo` (macOS; `openai/whisper-large-v3` is ~3x slower but more accurate on rare names and version numbers, ~3 GB download)
 - `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; local backends split recordings over 30s at pauses and each chunk sees the previous text)
 - `ASR_STOP_TAIL_MS=400` (keep recording this long after the stop key so the last word is not cut off; raise for Bluetooth mics)
 - `ASR_DUCK_OUTPUT_AUDIO=1` (macOS only; lower system output volume during manual recording)
@@ -183,7 +183,8 @@ Common keys:
 - Default file: `transcription_replacements.txt` in the project root.
 - The repo ships a starter `transcription_replacements.txt` with a few examples.
 - Optional override: set `ASR_REPLACEMENTS_FILE` in `.env`.
-- Local backends also use every replacement target as a glossary prompt, so Whisper is more likely to spell those terms correctly in the first place.
+- Local backends also prompt Whisper with every replacement target and vocabulary term as a glossary, so those terms are more likely to be spelled correctly in the first place.
+- A line with just a term (no `=>`) is a vocabulary hint only, e.g. `Gemma 4 26B`. Write versions the way you want them typed; Whisper reads only ~220 tokens of hints, so keep the list focused.
 
 Format:
 - one rule per line
