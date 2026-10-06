@@ -234,6 +234,8 @@ SILENCE_WAIT_MS = {
 ASR_DICTATION_THRESHOLD = float(os.getenv("ASR_DICTATION_THRESHOLD", -0.12))
 ASR_COMMAND_THRESHOLD = float(os.getenv("ASR_COMMAND_THRESHOLD", -0.2))
 ASR_ENERGY_THRESHOLD = float(os.getenv("ASR_ENERGY_THRESHOLD", -45.6))
+# Above this the text is a repetition loop ("TOOL.md, TOOL.md, ...").
+ASR_MAX_COMPRESSION_RATIO = float(os.getenv("ASR_MAX_COMPRESSION_RATIO", 3.0))
 TOOL_INSTRUCTION_DURATION = float(os.getenv("TOOL_INSTRUCTION_DURATION", 2.5))
 ASR_SEND_WINDOW_DURATION_S = float(os.getenv("ASR_SEND_WINDOW_DURATION_S", 5.0))
 MODE_OVERLAY_DURATION_S = max(3.0, min(5.0, float(os.getenv("MODE_OVERLAY_DURATION_S", 4.0))))
@@ -1181,6 +1183,13 @@ def ensure_local_backend():
 
         segments_iter, info = model.transcribe(audio, **kwargs)
         segments = list(segments_iter)
+        if initial_prompt and any((getattr(seg, "compression_ratio", 0) or 0) > ASR_MAX_COMPRESSION_RATIO for seg in segments):
+            # The glossary prompt can push decoding into repetition loops; retry without it and
+            # let faster-whisper fall back to sampling if it still repeats.
+            kwargs.pop("initial_prompt", None)
+            kwargs["temperature"] = [0.0, 0.4]
+            segments_iter, info = model.transcribe(audio, **kwargs)
+            segments = list(segments_iter)
         text = "".join(getattr(seg, "text", "") for seg in segments).strip()
 
         logprobs = [getattr(seg, "avg_logprob", None) for seg in segments]
@@ -1814,6 +1823,12 @@ def process_audio(audio_data, start_context=None, end_context=None, source_mode=
 
             if not text or text.lower() == "you":
                 log_drop("garbage_text", raw_text=raw_text, avg_logprob=avg_logprob, duration=round(duration, 2))
+                return
+
+            if compression is not None and compression > ASR_MAX_COMPRESSION_RATIO:
+                print(f"Dropped repetitive transcription (compression ratio {compression:.1f}).")
+                log_drop("repetition_loop", raw_text=raw_text[:200], compression_ratio=round(compression, 2), duration=round(duration, 2))
+                show_overlay_text("ASR LOOP DROPPED", "red")
                 return
 
             action_type = "PASTE"

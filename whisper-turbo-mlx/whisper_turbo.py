@@ -60,7 +60,9 @@ MAX_PROMPT_TOKENS = 223
 MIN_CHUNK_FRAMES = 2000
 MIN_TAIL_FRAMES = 200
 SPLIT_SMOOTH_FRAMES = 20
-MAX_COMPRESSION_RATIO = 2.4
+# Above this the text is a repetition loop. Normal dictation stays below ~2.6 (Whisper uses 2.4).
+MAX_COMPRESSION_RATIO = 3.0
+FALLBACK_TEMPERATURE = 0.4
 
 
 def compression_ratio(text):
@@ -359,12 +361,32 @@ class Transcriber(nn.Module):
         prompt = mx.array([[STARTOFPREV_TOKEN, *prompt_tokens[-MAX_PROMPT_TOKENS:]]], dtype=sot.dtype)
         return mx.concatenate([prompt, sot], axis=-1)
 
-    def _decode_chunk(self, mel, sot, prompt_tokens, without_timestamps):
+    def _decode_chunk(self, mel, sot, prompt_tokens, without_timestamps, temperature=0.0):
         txt = self._prompted_sot(sot, prompt_tokens)
         self.len_sot = txt.shape[-1]
-        piece, logprob, no_speech_prob = self.step(mel, txt, without_timestamps=without_timestamps)
+        piece, logprob, no_speech_prob = self.step(mel, txt, without_timestamps=without_timestamps, temperature=temperature)
         tokens = [t for t in piece.astype(mx.int32).tolist()[0] if t < EOT_TOKEN]
         return tokens, logprob, no_speech_prob, piece.shape[1]
+
+    def _decode_chunk_with_fallback(self, mel, sot, prompt_tokens, initial_tokens, without_timestamps):
+        # Prompts (glossary, previous text) can push greedy decoding into repetition loops
+        # ("TOOL.md, TOOL.md, ..."). Retry with less prompt, then with sampling, like Whisper's
+        # compression-ratio fallback, and keep the least repetitive result.
+        attempts = [(prompt_tokens, 0.0)]
+        if initial_tokens and initial_tokens != prompt_tokens:
+            attempts.append((initial_tokens, 0.0))
+        if prompt_tokens:
+            attempts.append(([], 0.0))
+        attempts.append(([], FALLBACK_TEMPERATURE))
+        best = None
+        for tokens_prompt, temperature in attempts:
+            result = self._decode_chunk(mel, sot, tokens_prompt, without_timestamps, temperature=temperature)
+            ratio = compression_ratio(self.tokenizer.decode(result[0])[0]) if result[0] else 0.0
+            if best is None or ratio < best[0]:
+                best = (ratio, result)
+            if ratio <= MAX_COMPRESSION_RATIO:
+                break
+        return best[1]
 
     def recurrent(
         self,
@@ -392,10 +414,9 @@ class Transcriber(nn.Module):
             previous_budget = MAX_PROMPT_TOKENS - len(initial_tokens)
             previous_tokens = all_tokens[-previous_budget:] if condition_on_previous_text and previous_budget > 0 else []
             prompt_tokens = initial_tokens + previous_tokens
-            tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk(mel, sot, prompt_tokens, without_timestamps)
-            if all_tokens and condition_on_previous_text and compression_ratio(self.tokenizer.decode(tokens)[0]) > MAX_COMPRESSION_RATIO:
-                # Previous-text conditioning can lock greedy decoding into a loop; retry without it.
-                tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk(mel, sot, initial_tokens, without_timestamps)
+            tokens, logprob, no_speech_prob, n_decoded = self._decode_chunk_with_fallback(
+                mel, sot, prompt_tokens, initial_tokens, without_timestamps
+            )
 
             all_tokens.extend(tokens)
             # Kept on the historical scale that ASR_*_THRESHOLD values were tuned against.
@@ -426,7 +447,7 @@ class Transcriber(nn.Module):
         new_tok = [i for i in sum(new_tok, []) if i < EOT_TOKEN]
         return self.tokenizer.decode(new_tok)[0], avg_logprob, no_speech_prob
 
-    def step(self, mel, txt, without_timestamps=True):
+    def step(self, mel, txt, without_timestamps=True, temperature=0.0):
         mel = self.model.encode(mel)
         kv_cache = None
         B = mel.shape[0]
@@ -452,13 +473,14 @@ class Transcriber(nn.Module):
             # Calculate logprobs
             logprobs = nn.log_softmax(next_logits, axis=-1)
             
-            txt = mx.argmax(next_logits, axis=-1, keepdims=True) * goon
+            if temperature > 0:
+                txt = mx.random.categorical(next_logits / temperature, axis=-1)[:, None].astype(mx.int32) * goon
+            else:
+                txt = mx.argmax(next_logits, axis=-1, keepdims=True) * goon
             mx.eval(txt)
             
-            # Get logprob of selected token
-            # We need to gather the logprob corresponding to the selected index
-            # Simplified: just take max logprob since we are doing argmax
-            selected_logprob = mx.max(logprobs, axis=-1)
+            # Logprob of the selected token
+            selected_logprob = mx.take_along_axis(logprobs, txt, axis=-1)[:, 0]
             accumulated_logprob += mx.mean(selected_logprob).item()
             token_count += 1
             
