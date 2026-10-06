@@ -218,7 +218,7 @@ ASR_LANGUAGES = [
     if code.strip()
 ]
 # Biases local Whisper toward the vocabulary terms and replacement targets in the replacements file.
-ASR_VOCABULARY_PROMPT = _env_bool("ASR_VOCABULARY_PROMPT", True)
+ASR_VOCABULARY_PROMPT = _env_bool("ASR_VOCABULARY_PROMPT", False)
 VAD_POSITIVE_THRESHOLD = float(os.getenv("VAD_POSITIVE_THRESHOLD", 0.3))
 VAD_NEGATIVE_THRESHOLD = float(os.getenv("VAD_NEGATIVE_THRESHOLD", 0.25))
 MIN_SPEECH_DURATION_MS = int(os.getenv("VAD_MIN_SPEECH_DURATION_MS", 400))

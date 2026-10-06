@@ -168,7 +168,7 @@ Common keys:
 - `FASTER_WHISPER_WITHOUT_TIMESTAMPS=1`
 - `ASR_REPLACEMENTS_FILE=transcription_replacements.txt` (optional)
 - `ASR_LANGUAGES=en,he` (optional; limits `--lang auto` detection to these languages, local backends)
-- `ASR_VOCABULARY_PROMPT=1` (local backends; prompt Whisper with the vocabulary terms and replacement targets from the replacements file)
+- `ASR_VOCABULARY_PROMPT=0` (off by default; when 1, local backends prompt Whisper with the vocabulary terms and replacement targets from the replacements file)
 - `WHISPER_MLX_MODEL=openai/whisper-large-v3-turbo` (macOS; `openai/whisper-large-v3` is ~3x slower but more accurate on rare names and version numbers, ~3 GB download)
 - `WHISPER_TURBO_CONDITION_ON_PREVIOUS_TEXT=1` (macOS; local backends split recordings over 30s at pauses and each chunk sees the previous text)
 - `ASR_STOP_TAIL_MS=400` (keep recording this long after the stop key so the last word is not cut off; raise for Bluetooth mics)
