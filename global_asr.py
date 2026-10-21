@@ -630,6 +630,48 @@ def show_mode_overlay(text, color):
     show_overlay_text(text, color, duration=MODE_OVERLAY_DURATION_S)
 
 
+def macos_secure_input_holder():
+    """Return (pid, app name) of the process holding macOS Secure Input, or None.
+
+    While any app holds Secure Input, macOS hides keystrokes from keyboard
+    listeners, so the hotkeys stop working until that app releases it.
+    """
+    if not IS_MAC:
+        return None
+    try:
+        import Quartz
+
+        session = Quartz.CGSessionCopyCurrentDictionary() or {}
+        pid = session.get("kCGSSessionSecureInputPID")
+    except Exception:
+        return None
+    if not pid:
+        return None
+    try:
+        command = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True, timeout=2
+        ).stdout.strip()
+    except Exception:
+        command = ""
+    match = re.search(r"([^/]+)\.app/", command)
+    name = match.group(1) if match else os.path.basename(command) or "unknown app"
+    return int(pid), name
+
+
+def warn_if_secure_input_active():
+    holder = macos_secure_input_holder()
+    if holder is None:
+        return
+    pid, name = holder
+    print("")
+    print(f"WARNING: macOS Secure Input is on (macOS reports {name}, pid {pid}).")
+    print("macOS hides keystrokes from Global ASR while it is on, so hotkeys will not respond.")
+    print("A focused password field holds it briefly. If hotkeys stay dead, quit that app")
+    print("or lock and unlock the screen; if it is loginwindow, log out and back in.")
+    print("")
+    log_event("secure_input_active", pid=pid, app=name)
+
+
 def cleanup_stale_recording_overlays():
     # Best-effort cleanup for stale REC overlays from prior runs.
     if not (IS_MAC or IS_LINUX):
@@ -2476,6 +2518,7 @@ def main():
         print(f"Keyboard backend unavailable: {e}")
         sys.exit(1)
     listener.start()
+    warn_if_secure_input_active()
 
     vad_audio = VADAudio(callback=process_audio)
 
