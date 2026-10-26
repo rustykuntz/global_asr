@@ -24,6 +24,7 @@ It started as a tool for talking to coding agents and other LLM workflows, but i
   - Press `F4` to start recording.
   - Press `F4` again, or `Enter`, to stop, transcribe, and insert.
   - No app/field restrictions by design. You are driving.
+  - macOS: if the focused element is clearly not a text field (button, link, list, table, empty window, lock screen), the text is copied to the clipboard instead of typed, and a `COPIED ⌘V` overlay appears. Ambiguous focus (common in Chrome) still types. Password fields get nothing (`NOT PASTED`). Set `ASR_CLIPBOARD_FALLBACK=0` to always type.
 
 - `AUTO` mode:
   - Uses VAD to segment speech automatically.
