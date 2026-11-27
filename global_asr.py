@@ -249,17 +249,6 @@ MANUAL_STOP_TAIL_MS = _env_int_clamped("ASR_STOP_TAIL_MS", 400, 0, 2000)
 # Context filters (auto mode only)
 DISAPPROVED_APPS = ["Calculator", "System Settings", "Finder"]
 ALLOWED_ROLES = ["AXTextArea", "AXTextField", "AXComboBox"]
-# Focused roles that are clearly not text input. In MANUAL mode the transcription goes
-# to the clipboard instead of being typed as keystrokes (which would trigger shortcuts).
-# AXGroup, AXWebArea and Unknown are deliberately absent: Chrome often reports real web
-# text boxes that way, so those keep typing.
-NON_TEXT_ROLES = {
-    "AXBrowser", "AXButton", "AXCell", "AXCheckBox", "AXDisclosureTriangle", "AXGrid",
-    "AXImage", "AXLink", "AXList", "AXMenu", "AXMenuBar", "AXMenuBarItem", "AXMenuButton",
-    "AXMenuItem", "AXOutline", "AXPopUpButton", "AXRadioButton", "AXRow", "AXSlider",
-    "AXTabGroup", "AXTable", "AXToolbar", "AXWindow",
-}
-CLIPBOARD_FALLBACK = _env_bool("ASR_CLIPBOARD_FALLBACK", True)
 WINDOWS_ALLOWED_ROLES = ["EditControl", "DocumentControl", "ComboBoxControl"]
 TRUSTED_APPS_WITHOUT_ROLE = os.getenv(
     "TRUSTED_APPS_WITHOUT_ROLE", "Code,Terminal,iTerm2,Cursor,Hyper"
@@ -364,6 +353,8 @@ class PynputKeyboardAdapter:
 
     @staticmethod
     def _key(key_name):
+        if isinstance(key_name, int):
+            return KeyCode.from_vk(key_name)  # physical key code, independent of keyboard layout
         key = getattr(Key, key_name, None)
         return key if key is not None else KeyCode.from_char(key_name)
 
@@ -1553,20 +1544,12 @@ def validate_context(app_name, role):
     return role in ALLOWED_ROLES
 
 
-def manual_paste_target():
-    """Return ("type" | "clipboard" | "blocked", focused app) for MANUAL mode on macOS."""
-    if not (IS_MAC and CLIPBOARD_FALLBACK):
-        return "type", None
-    app, role, _, _, subrole, _ = get_focused_element()
-    if not app or app == "Unknown":
-        return "type", app  # focus check failed: keep the old behavior
-    if subrole == "AXSecureTextField":
-        return "blocked", app
-    if app in TRUSTED_APPS_WITHOUT_ROLE:
-        return "type", app
-    if app == "loginwindow" or role in NON_TEXT_ROLES:
-        return "clipboard", app
-    return "type", app
+def focused_password_app():
+    """Return the focused app's name if a macOS password field has focus, else None."""
+    if not IS_MAC:
+        return None
+    app, _, _, _, subrole, _ = get_focused_element()
+    return app if subrole == "AXSecureTextField" else None
 
 
 def copy_to_clipboard(text):
@@ -1752,8 +1735,18 @@ def send_message(current_app):
     show_overlay_success()
 
 
+MAC_VK_V = 0x09  # physical V key, so ⌘V works under any layout (e.g. Hebrew)
+
+
 def paste_content(content):
     text = content + " "
+    if IS_MAC:
+        # Paste through the clipboard so the transcription stays there for a manual ⌘V
+        # when the focused element did not accept it.
+        if not copy_to_clipboard(text):
+            return False
+        keyboard_controller.hotkey("cmd", MAC_VK_V)
+        return True
     if IS_WAYLAND:
         clipboard_start = time.perf_counter()
         log_event(
@@ -1962,10 +1955,10 @@ def process_audio(audio_data, start_context=None, end_context=None, source_mode=
                     send_message(start_app)
                 return
 
-            delivery, focus_app = manual_paste_target() if source_mode == "manual" else ("type", None)
-            if delivery == "blocked":
-                print(f"Not pasted: a password field has focus ({focus_app}).")
-                log_drop("password_field", app=focus_app, duration=round(duration, 2))
+            password_app = focused_password_app() if source_mode == "manual" else None
+            if password_app:
+                print(f"Not pasted: a password field has focus ({password_app}).")
+                log_drop("password_field", app=password_app, duration=round(duration, 2))
                 show_overlay_text("NOT PASTED", "red")
                 return
 
@@ -1974,27 +1967,19 @@ def process_audio(audio_data, start_context=None, end_context=None, source_mode=
                 "paste_started",
                 session=SESSION_COUNTER,
                 mode=source_mode,
-                delivery=delivery,
                 text_chars=len(action_payload),
                 text_bytes=len(action_payload.encode("utf-8")),
             )
-            if delivery == "clipboard":
-                paste_success = copy_to_clipboard(action_payload)
-                if paste_success:
-                    print(f"No text field focused ({focus_app}); copied to clipboard.")
-                    show_overlay_text("COPIED ⌘V", "green")
-            else:
-                paste_success = paste_content(action_payload)
+            paste_success = paste_content(action_payload)
             paste_time = time.perf_counter() - paste_start
             log_event(
                 "paste_finished",
                 session=SESSION_COUNTER,
                 mode=source_mode,
-                delivery=delivery,
                 success=bool(paste_success),
                 elapsed=round(paste_time, 4),
             )
-            if paste_success and delivery == "type":
+            if paste_success:
                 last_paste_time = time.time()
 
             conf_part = f"conf={avg_logprob:.3f}" if avg_logprob is not None else "conf=n/a"
@@ -2016,7 +2001,6 @@ def process_audio(audio_data, start_context=None, end_context=None, source_mode=
                 inference_time=round(inference_time, 2),
                 paste_success=bool(paste_success),
                 paste_time=round(paste_time, 4),
-                delivery=delivery,
                 app=start_app,
             )
 
