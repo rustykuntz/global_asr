@@ -92,7 +92,6 @@ def mel_filters(n_mels):
 def hanning(n_fft):
     return mx.array(np.hanning(n_fft + 1)[:-1])
 
-@lru_cache(maxsize=None)
 def stft(x, window, nperseg=400, noverlap=160, nfft=None, axis=-1, pad_mode="reflect"):
     if nfft is None:
         nfft = nperseg
